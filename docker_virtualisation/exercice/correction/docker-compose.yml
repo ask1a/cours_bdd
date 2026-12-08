@@ -1,4 +1,4 @@
-# Correction de l'exercice 2 (avec le bonus healthcheck).
+# Correction de l'exercice 2.
 # À placer dans le dossier boutique/, à côté des dossiers db/, backend/ et frontend/.
 
 services:
@@ -10,12 +10,6 @@ services:
       POSTGRES_PASSWORD: postgres
     volumes:
       - pg_data:/var/lib/postgresql/data
-    # Bonus : le service est "healthy" quand postgres accepte les connexions
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d boutique"]
-      interval: 5s
-      timeout: 3s
-      retries: 10
 
   backend:
     build: ./backend
@@ -28,8 +22,7 @@ services:
     ports:
       - "8000:8000"
     depends_on:
-      db:
-        condition: service_healthy   # version simple : depends_on: [db]
+      - db
 
   frontend:
     build: ./frontend

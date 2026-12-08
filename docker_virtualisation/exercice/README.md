@@ -72,11 +72,7 @@ docker network create boutique_net
 ### 1.1 Compléter `db/Dockerfile`
 Trois instructions suffisent : l'image de base, une variable d'environnement, une copie de fichiers.
 
-<details>
-<summary>Indice : où copier le script SQL ?</summary>
-
-L'image officielle `postgres` exécute automatiquement, au **premier** démarrage, tous les fichiers `.sql` présents dans `/docker-entrypoint-initdb.d/`. C'est ce mécanisme qu'utilise déjà le `docker-compose.yml` du dossier `postgresql/` (avec un volume, au lieu d'une copie dans l'image).
-</details>
+Pour le `TODO 3`, le commentaire indique le dossier à utiliser : `/docker-entrypoint-initdb.d/`. C'est le même mécanisme que dans le module PostgreSQL : regardez la section `volumes` de [postgresql/docker-compose.yml](../../postgresql/docker-compose.yml). Là-bas, le dossier était **monté** avec un volume ; ici, on le **copie** dans l'image avec `COPY`.
 
 ### 1.2 Construire et lancer
 ```bash
@@ -97,6 +93,7 @@ Vous devez voir 8 produits.
 **Questions**
 1. Pourquoi le mot de passe est-il passé avec `-e` au lancement plutôt qu'écrit dans le Dockerfile ?
 2. On n'a pas utilisé `-p 5432:5432`. Le backend pourra-t-il quand même joindre la base ? Et vous, depuis le terminal du Codespace, avec `psql -h localhost` ?
+3. Les scripts d'initialisation ne s'exécutent que si la base n'existe pas encore (dossier de données **vide**). Si vous modifiez `01_init.sql`, reconstruisez l'image et relancez un **nouveau** container, la modification est-elle prise en compte ? Et si le container réutilisait un volume contenant déjà une base ? (Vous le vérifierez à l'étape 2.4 de l'exercice 2.)
 
 ---
 
@@ -141,12 +138,48 @@ curl http://localhost:8000/api/produits
 `/api/health` doit répondre `"base_de_donnees":"ok"`. Vous pouvez aussi ouvrir le port 8000 dans l'onglet **Ports** du Codespace et ajouter `/docs` à l'URL : FastAPI génère une page pour tester l'API.
 
 ### 2.4 Expériences
-1. **Mauvaise adresse de base** : supprimez le container (`docker rm -f backend`), relancez-le avec `-e DB_HOST=localhost`, puis appelez `/api/health`. Que se passe-t-il ? Pourquoi `localhost` ne désigne-t-il pas la base ? Relancez ensuite avec `DB_HOST=db`.
-2. **Le cache des couches** : ajoutez un commentaire dans `main.py`, puis reconstruisez l'image. Quelles étapes affichent `CACHED` ? Pourquoi a-t-on copié `requirements.txt` **avant** `main.py` ?
 
-**Questions**
-3. Pourquoi uvicorn doit-il écouter sur `0.0.0.0` et non sur `127.0.0.1` dans un container ?
-4. Comment le container `backend` trouve-t-il l'adresse IP du container `db` ?
+#### Expérience 1 : que désigne `localhost` dans un container ?
+À l'étape 2.3, `curl http://localhost:8000` a fonctionné. Pourquoi ne pas utiliser aussi `localhost` pour la base ? Essayons : relancez le backend avec `DB_HOST=localhost` au lieu de `DB_HOST=db`.
+
+```bash
+docker rm -f backend
+
+docker run -d --name backend --network boutique_net \
+  -e DB_HOST=localhost \
+  -p 8000:8000 \
+  boutique-backend
+
+curl http://localhost:8000/api/health
+```
+L'API répond toujours (`"api":"ok"`), mais `"base_de_donnees"` indique maintenant **injoignable sur localhost:5432**.
+
+`localhost` signifie « la machine sur laquelle je me trouve ». Tout dépend donc de **qui** l'utilise :
+
+| Qui utilise `localhost` ? | Ce que `localhost` désigne | Résultat |
+|---|---|---|
+| `curl`, dans le terminal du Codespace | le Codespace | ✅ le port 8000 du Codespace est relié au backend grâce à `-p 8000:8000` |
+| l'API, dans le container `backend` | le container `backend` lui-même | ❌ aucun PostgreSQL ne tourne dans ce container |
+
+Pour joindre **un autre container**, on utilise son **nom** : `db`.
+
+Remettez le backend dans un état correct avant de continuer :
+```bash
+docker rm -f backend
+
+docker run -d --name backend --network boutique_net \
+  -e DB_HOST=db \
+  -p 8000:8000 \
+  boutique-backend
+```
+
+#### Expérience 2 : le cache des couches
+Ajoutez un commentaire dans `main.py`, puis reconstruisez l'image (`docker build -t boutique-backend ./backend`). Quelles étapes affichent `CACHED` ? Pourquoi a-t-on copié `requirements.txt` **avant** `main.py` ?
+
+> **Aller plus loin**
+> - **Qu'est-ce qu'uvicorn ?** FastAPI sert à écrire l'API (le code de `main.py`), mais ne sait pas recevoir seul des requêtes HTTP. uvicorn est le **serveur web** qui écoute sur un port (ici 8000) et transmet chaque requête reçue à l'application FastAPI. C'est donc uvicorn que le container lance au démarrage.
+> - **Pourquoi `--host 0.0.0.0` ?** Par défaut, uvicorn n'accepte que les connexions venant de l'intérieur de son propre container. `0.0.0.0` lui fait accepter les connexions venant de l'extérieur (redirection `-p`, autres containers).
+> - **Comment `backend` trouve-t-il `db` ?** Sur un réseau créé avec `docker network create`, Docker traduit automatiquement le nom d'un container en son adresse IP. C'est pour cela qu'on a créé `boutique_net` à l'étape 0.
 
 ---
 
@@ -164,13 +197,18 @@ COPY --from=build /chemin/des/fichiers/compilés /destination
 ```
 Seule la **dernière** étape constitue l'image finale : tout ce qui a été installé dans l'étape `build` (Node, `node_modules`...) est abandonné.
 
+**Intérêt :** l'image finale ne contient que nginx et les fichiers compilés, sans Node, `node_modules` ni code source. Elle est donc beaucoup plus légère (quelques dizaines de Mo, contre bien plus de 100 Mo avec Node et `node_modules`), plus rapide à télécharger et à démarrer, et plus sûre car elle embarque moins de logiciels.
+
 ### 3.1 Créer `frontend/.dockerignore`
 Comme un `.gitignore`, ce fichier liste ce que `COPY` doit ignorer. Créez-le avec :
 ```
 node_modules
 dist
+Dockerfile
+.dockerignore
 ```
-Ainsi, si quelqu'un a lancé `npm install` sur sa machine, ses fichiers ne seront pas copiés dans l'image (ils seraient lourds et parfois incompatibles avec Linux Alpine).
+- `node_modules` et `dist` : si quelqu'un a lancé `npm install` ou `npm run build` sur sa machine, ces dossiers ne seront pas copiés dans l'image (ils seraient lourds et parfois incompatibles avec Linux Alpine). Ils seront recréés proprement pendant le build.
+- `Dockerfile` et `.dockerignore` : ils servent à construire l'image, mais l'application n'en a pas besoin pour fonctionner.
 
 ### 3.2 Compléter `frontend/Dockerfile`
 Suivez les `TODO`. Lisez aussi les commentaires de `nginx.conf` : ils expliquent où ce fichier doit être copié et pourquoi le container du backend doit s'appeler `backend`.
@@ -187,9 +225,8 @@ docker run -d --name frontend --network boutique_net \
 ### 3.4 Vérifier
 Ouvrez le port **8080** dans l'onglet **Ports** du Codespace (*Open in Browser*), comme pour pgAdmin au chapitre [7](../07_docker_compose.md). Vous devez voir les deux pastilles vertes « API connectée » et « Base de données connectée », la liste des produits, et pouvoir ajouter un produit.
 
-**Questions**
-5. Comparez les tailles avec `docker images` : `boutique-frontend` et `node:20-alpine`. Que contient (et ne contient pas) l'image finale ?
-6. Le navigateur appelle `/api/produits` sur le port 8080, pas sur le port 8000. Qui transmet la requête au backend ?
+> **Aller plus loin**
+> - **Comment le navigateur joint-il l'API ?** Il n'envoie ses requêtes qu'au port 8080, c'est-à-dire à nginx. nginx sert lui-même les pages de l'application et, pour toute adresse commençant par `/api/`, relaie la requête au container `backend` (bloc `location /api/` de `nginx.conf`). Le navigateur ne communique donc jamais directement avec le backend.
 
 ---
 
@@ -207,15 +244,17 @@ Relancez maintenant `docker ps` : plus rien ne tourne. Vous avez tapé une dizai
 ## 2.1 Compléter `docker-compose.yml`
 Le fichier contient déjà les trois services et des `TODO`. Traduisez les options des commandes `docker run` de l'exercice 1 en YAML :
 
-| Commande `docker run` | Équivalent dans `docker-compose.yml` |
-|---|---|
-| `docker build ./db` | `build: ./db` |
-| `-e VARIABLE=valeur` | `environment:` |
-| `-p 8080:80` | `ports:` |
-| `-v volume:/chemin` | `volumes:` |
-| `--name db` | le **nom du service** (`db:`) |
-| `docker network create ...` | rien : Compose crée un réseau commun automatiquement |
-| lancer `db` avant `backend` | `depends_on:` |
+| Commande `docker run` | Équivalent dans `docker-compose.yml` | Exemple de syntaxe |
+|---|---|---|
+| `docker build ./db` | `build:` | <pre>build: ./db</pre> |
+| `-e VARIABLE=valeur` | `environment:` | <pre>environment:<br>  VARIABLE_1: valeur1<br>  VARIABLE_2: valeur2</pre> |
+| `-p 8080:80` | `ports:` (machine:container) | <pre>ports:<br>  - "8080:80"</pre> |
+| `-v mon_volume:/chemin` | `volumes:` dans le service **et** déclaration du volume en bas du fichier | <pre>volumes:<br>  - mon_volume:/chemin</pre>puis, tout en bas, sans indentation :<pre>volumes:<br>  mon_volume:</pre> |
+| `--name db` | le **nom du service** | <pre>services:<br>  db:<br>    build: ./db</pre> |
+| `docker network create ...` | rien : Compose crée un réseau commun automatiquement | |
+| lancer `db` avant `backend` | `depends_on:` | <pre>depends_on:<br>  - db</pre> |
+
+> Attention à l'**indentation** : en YAML, elle définit la structure. Utilisez des espaces (jamais de tabulations), toujours le même nombre (2 par niveau), et alignez les options d'un même service.
 
 Pour la syntaxe, reprenez le `docker-compose.yml` du chapitre [7. Docker Compose](../07_docker_compose.md).
 
@@ -238,42 +277,70 @@ docker compose logs -f     # suivre tous les logs en direct (Ctrl + C pour quitt
 ```
 Puis ouvrez le port 8080 comme à l'étape 3.4 et **ajoutez un produit**.
 
-## 2.4 Tester la persistance
+## 2.4 Expérience : la persistance des données
+Vous venez d'ajouter un produit. Arrêtez puis relancez l'application :
 ```bash
-docker compose down        # arrête et supprime les containers
+docker compose down        # arrête et supprime les containers (et le réseau)
 docker compose up -d       # les recrée
 ```
-Le produit ajouté est-il toujours là ? Recommencez avec :
+**Résultat :** le produit ajouté est **toujours là**. `down` supprime les containers, mais **pas les volumes nommés** : le nouveau container `db` retrouve les données dans le volume `pg_data`. Comme la base existe déjà, `01_init.sql` n'est **pas** réexécuté.
+
+Recommencez, cette fois avec l'option `-v` :
 ```bash
 docker compose down -v
 docker compose up -d
 ```
-Que s'est-il passé ? Le script `01_init.sql` a-t-il été réexécuté ?
+**Résultat :** le produit ajouté a **disparu** et on retrouve les 8 produits de départ. L'option `-v` supprime aussi les volumes : le container `db` démarre avec un dossier de données vide, PostgreSQL recrée la base et **réexécute `01_init.sql`**.
 
-**Questions**
-7. Dans `docker-compose.yml`, pourquoi `DB_HOST` vaut-il `db` ?
-8. Pourquoi le service `db` n'a-t-il pas de section `ports` ? Quel est l'intérêt pour la sécurité ?
-9. `depends_on` garantit que le container `db` est **démarré** avant le backend. Garantit-il que PostgreSQL est **prêt** à accepter des connexions ? (Regardez `docker compose logs db` juste après un `up`.)
+> `docker compose down -v` efface définitivement les données. À utiliser seulement quand on veut repartir de zéro.
+
+## 2.5 Expérience : « démarré » n'est pas « prêt »
+Relancez à partir de zéro et regardez immédiatement les logs de la base :
+```bash
+docker compose down -v
+docker compose up -d
+docker compose logs -f db
+```
+Pendant quelques secondes, PostgreSQL crée la base et exécute `01_init.sql`. Ce n'est qu'ensuite qu'apparaît la ligne `database system is ready to accept connections` (Ctrl + C pour quitter les logs).
+
+**Explication :** `depends_on` garantit seulement que le container `db` est **démarré** avant le backend, pas que PostgreSQL est **prêt** à accepter des connexions. Ici ce n'est pas gênant, car l'API se connecte à la base à chaque requête : si vous rafraîchissez la page trop tôt, vous verrez « Base de données injoignable », puis tout rentre dans l'ordre. Une application qui ne se connecterait qu'une seule fois au démarrage, elle, planterait.
+
+> **Aller plus loin** : Docker Compose propose les `healthcheck`, qui permettent d'attendre que la base soit réellement prête avant de démarrer le backend.
+
+## À retenir
+- **`DB_HOST: db`** : `db` est le **nom du service**. Compose place tous les services sur un réseau commun, où chaque nom de service est traduit automatiquement en adresse IP (comme `--name db` dans l'exercice 1). Ce n'est pas `localhost`, pour la raison vue dans l'expérience 1 de l'étape 2.4 (exercice 1).
+- **Pas de `ports` pour `db`** : seul le backend a besoin de joindre la base, et il passe par le réseau interne de Compose. Sans publication de port, la base n'est **pas joignable depuis l'extérieur** : moins de ports ouverts, c'est moins de portes d'entrée pour un attaquant. (Et pas de conflit avec le PostgreSQL du module `postgresql/`, qui utilise déjà le port 5432.)
 
 ---
 
-## Bonus
+## Bonus : sortir les mots de passe du fichier
+Les mots de passe sont écrits en clair dans `docker-compose.yml`, qui sera commité dans Git. On peut les déplacer dans un fichier `.env`.
 
-### Bonus 1 : attendre que la base soit vraiment prête
-Ajoutez un `healthcheck` au service `db`, qui utilise la commande `pg_isready -U postgres -d boutique`, puis faites dépendre le backend de l'état **healthy** de la base :
-```yaml
-depends_on:
-  db:
-    condition: service_healthy
-```
-Vérifiez avec `docker compose ps` : la colonne STATUS affiche `(healthy)`.
+1. Créez un fichier `.env` à côté de `docker-compose.yml` :
+   ```
+   POSTGRES_PASSWORD=un_mot_de_passe_solide
+   ```
+2. Dans `docker-compose.yml`, remplacez les mots de passe par `${POSTGRES_PASSWORD}`, pour `db` **et** pour `backend` :
+   ```yaml
+     db:
+       environment:
+         POSTGRES_USER: postgres
+         POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
 
-### Bonus 2 : sortir les mots de passe du fichier
-Créez un fichier `.env` à côté de `docker-compose.yml` :
-```
-POSTGRES_PASSWORD=un_mot_de_passe_solide
-```
-puis utilisez `${POSTGRES_PASSWORD}` dans `docker-compose.yml` (pour `db` **et** pour `backend`). Pourquoi ne faut-il pas commiter ce fichier `.env` dans Git ?
+     backend:
+       environment:
+         DB_PASSWORD: ${POSTGRES_PASSWORD}
+         # ... autres variables inchangées
+   ```
+3. Repartez d'une base vide, car le mot de passe n'est lu qu'à la création de la base :
+   ```bash
+   docker compose down -v
+   docker compose up -d
+   ```
+
+Compose lit automatiquement le fichier `.env` du dossier et remplace `${POSTGRES_PASSWORD}` par sa valeur : la base et le backend utilisent le même mot de passe, sans qu'il soit écrit dans `docker-compose.yml`.
+
+**Ne commitez jamais le fichier `.env`** : un fichier commité reste dans l'historique Git pour toujours, même s'il est supprimé ensuite, et un dépôt peut devenir public. Ajoutez `.env` au `.gitignore`, et commitez à la place un fichier `.env.example` qui liste les variables à définir, sans les vraies valeurs.
 
 ---
 
@@ -291,4 +358,4 @@ puis utilisez `${POSTGRES_PASSWORD}` dans `docker-compose.yml` (pour `db` **et**
 ---
 
 ## Correction
-Une correction est disponible dans le dossier [correction/](correction/) : les trois `Dockerfile`, le `.dockerignore` du frontend et le `docker-compose.yml` (avec le bonus 1). Pour l'utiliser, copiez ces fichiers aux mêmes emplacements dans `boutique/`.
+Une correction est disponible dans le dossier [correction/](correction/) : les trois `Dockerfile`, le `.dockerignore` du frontend, le `docker-compose.yml` et les [réponses aux questions de l'exercice 1](correction/reponses.md). Pour l'utiliser, copiez ces fichiers aux mêmes emplacements dans `boutique/`.
